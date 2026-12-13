@@ -86,7 +86,7 @@ const defaultSettings: AdminPaymentSettings = {
       price: 100,
       billingCycle: "calendar_month",
       name: "Monthly Plan",
-      description: "₱100 for one full month from activation. Early renewals extend from the current expiration date.",
+      description: "₱100 for exactly 30 days from approval. Unused days do not carry over.",
       isEnabled: true
     }
   },
@@ -465,44 +465,19 @@ export function computeNextExpiration(
   billingCycle: "calendar_month" | "weekly" | "exact_30_days" = "calendar_month"
 ): { startDate: Date; expirationDate: Date; nextDueDate: Date } {
   const now = new Date();
-  let baseDate = now;
-
-  // If user pays before current subscription expires, extend from current expiration date!
-  if (currentExpirationIso) {
-    const currentExp = new Date(currentExpirationIso);
-    if (currentExp.getTime() > now.getTime()) {
-      baseDate = currentExp;
-    }
-  }
-
   let expDate: Date;
 
   if (plan === "weekly") {
-    // Exactly 7 days (604,800,000 ms)
-    expDate = new Date(baseDate.getTime() + 7 * 24 * 60 * 60 * 1000);
+    // Weekly subscriptions reset to exactly 7 days from approval.
+    expDate = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
   } else {
-    // Monthly Plan
-    if (billingCycle === "calendar_month") {
-      // A monthly subscription lasts one full calendar month from activation
-      // (or from the current expiry when renewing early). Do not align it to
-      // the end of the current calendar month, which can incorrectly grant
-      // only a few days when payment is made late in the month.
-      const year = baseDate.getFullYear();
-      const month = baseDate.getMonth();
-      const day = baseDate.getDate();
-      const targetMonthLastDay = new Date(year, month + 2, 0).getDate();
-      expDate = new Date(baseDate);
-      expDate.setDate(1);
-      expDate.setMonth(month + 1);
-      expDate.setDate(Math.min(day, targetMonthLastDay));
-    } else {
-      // Exact 30 days
-      expDate = new Date(baseDate.getTime() + 30 * 24 * 60 * 60 * 1000);
-    }
+    // Every approved monthly payment resets access to exactly 30 days
+    // from approval. Unused days are not carried over.
+    expDate = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
   }
 
   return {
-    startDate: baseDate === now ? now : new Date(now),
+    startDate: now,
     expirationDate: expDate,
     nextDueDate: expDate
   };
