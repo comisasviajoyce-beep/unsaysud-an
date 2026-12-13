@@ -1149,19 +1149,17 @@ export function registerSubscriptionRoutes(app: express.Express, hooks?: Merchan
         });
       }
 
-      // Monthly subscriptions are limited to one successful payment per stall per Philippine calendar month.
-      if (String(plan).toLowerCase() === "monthly") {
-        const currentMonth = getPhilippineMonthKey(new Date().toISOString());
-        const alreadyPaidThisMonth = payments.find(
-          p => p.stallName.trim().toLowerCase() === String(stallName).trim().toLowerCase() &&
-            p.plan === "monthly" && p.status === "Approved" &&
-            getPaymentApprovalMonth(p) === currentMonth
-        );
-        if (alreadyPaidThisMonth) {
-          return res.status(409).json({
-            error: "This stall already has an approved monthly subscription payment for this month. Another monthly payment can be submitted next month."
-          });
-        }
+      // Subscription payments are limited to one approved payment per stall per Philippine calendar month.
+      const currentMonth = getPhilippineMonthKey(new Date().toISOString());
+      const alreadyPaidThisMonth = payments.find(
+        p => p.stallName.trim().toLowerCase() === String(stallName).trim().toLowerCase() &&
+          p.status === "Approved" &&
+          getPaymentApprovalMonth(p) === currentMonth
+      );
+      if (alreadyPaidThisMonth) {
+        return res.status(409).json({
+          error: "This stall already has an approved subscription payment for this month. Another subscription payment can be submitted next month."
+        });
       }
 
       // Save payment proof in private MySQL media storage (not Vercel local disk).
@@ -1551,17 +1549,17 @@ export function registerSubscriptionRoutes(app: express.Express, hooks?: Merchan
         return res.status(409).json({ error: `This payment is already ${payment.status.toLowerCase()} and cannot be processed again.` });
       }
 
-      if (action === "approve" && payment.plan === "monthly") {
+      if (action === "approve") {
         const paymentMonth = getPhilippineMonthKey(payment.submittedAt || payment.paymentDate || new Date().toISOString());
         const anotherApprovedThisMonth = payments.find(
           p => p.id !== payment.id &&
             p.stallName.trim().toLowerCase() === payment.stallName.trim().toLowerCase() &&
-            p.plan === "monthly" && p.status === "Approved" &&
+            p.status === "Approved" &&
             getPaymentApprovalMonth(p) === paymentMonth
         );
         if (anotherApprovedThisMonth) {
           return res.status(409).json({
-            error: "This stall already has an approved monthly payment for this month. This duplicate payment cannot extend the subscription again."
+            error: "This stall already has an approved subscription payment for this month. This duplicate payment cannot extend access again."
           });
         }
       }
