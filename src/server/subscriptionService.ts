@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import express from "express";
-import { getDatabasePool, loadAppDataDocument, queueAppDataDocumentWrite, saveAppMedia } from "./config/database";
+import { deleteAppMedia, getDatabasePool, loadAppDataDocument, queueAppDataDocumentWrite, saveAppMedia } from "./config/database";
 import {
   UserSubscription,
   PaymentRecord,
@@ -139,6 +139,31 @@ export function normalizeSubscriptionStatus(status?: string): 'ACTIVE' | 'PENDIN
   if (upper === 'SUSPENDED') return 'SUSPENDED';
   return 'EXPIRED';
 }
+
+function getPhilippineDateKey(value?: string): string {
+  if (!value) return "";
+  const raw = String(value).trim();
+  const dateOnly = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnly) return raw;
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(date);
+}
+
+function getPhilippineMonthKey(value?: string): string {
+  const dateKey = getPhilippineDateKey(value);
+  return dateKey ? dateKey.slice(0, 7) : "";
+}
+
+function getPaymentApprovalMonth(payment: PaymentRecord): string {
+  return getPhilippineMonthKey(payment.verifiedAt || payment.submittedAt || payment.paymentDate);
+}
+
 
 // In-Memory Database Stores (Strictly backed by real disk state, no demo seeds)
 let adminSettings: AdminPaymentSettings = loadJsonFile(SETTINGS_FILE, defaultSettings);
@@ -1103,14 +1128,40 @@ export function registerSubscriptionRoutes(app: express.Express, hooks?: Merchan
         return res.status(400).json({ error: "Please enter a valid payment reference number." });
       }
 
-      // Check for duplicate reference number among approved payments
-      const duplicateApproved = payments.find(
-        p => p.referenceNumber.toLowerCase() === cleanRef.toLowerCase() && p.status === "Approved"
+      // A transaction reference must be unique across pending, approved, and rejected records.
+      const duplicateReference = payments.find(
+        p => String(p.referenceNumber || "").trim().toLowerCase() === cleanRef.toLowerCase()
       );
-      if (duplicateApproved) {
-        return res.status(400).json({
-          error: "This reference number has already been verified and used for a subscription."
+      if (duplicateReference) {
+        return res.status(409).json({
+          error: "This payment reference number is already recorded. Do not submit the same transaction twice."
         });
+      }
+
+      // Only one payment may be awaiting review for a stall at a time.
+      const existingPendingForStall = payments.find(
+        p => p.stallName.trim().toLowerCase() === String(stallName).trim().toLowerCase() &&
+          p.status === "Pending Verification"
+      );
+      if (existingPendingForStall) {
+        return res.status(409).json({
+          error: "You already have a payment awaiting admin verification. Please wait for the result before submitting another payment."
+        });
+      }
+
+      // Monthly subscriptions are limited to one successful payment per stall per Philippine calendar month.
+      if (String(plan).toLowerCase() === "monthly") {
+        const currentMonth = getPhilippineMonthKey(new Date().toISOString());
+        const alreadyPaidThisMonth = payments.find(
+          p => p.stallName.trim().toLowerCase() === String(stallName).trim().toLowerCase() &&
+            p.plan === "monthly" && p.status === "Approved" &&
+            getPaymentApprovalMonth(p) === currentMonth
+        );
+        if (alreadyPaidThisMonth) {
+          return res.status(409).json({
+            error: "This stall already has an approved monthly subscription payment for this month. Another monthly payment can be submitted next month."
+          });
+        }
       }
 
       // Save payment proof in private MySQL media storage (not Vercel local disk).
@@ -1495,9 +1546,24 @@ export function registerSubscriptionRoutes(app: express.Express, hooks?: Merchan
         return res.status(404).json({ error: "Payment record not found." });
       }
 
-      // Prevent duplicate approval/extension
-      if (payment.status === "Approved") {
-        return res.status(400).json({ error: "This payment has already been approved." });
+      // Only pending records may be processed; rejected and approved records cannot be processed again.
+      if (payment.status !== "Pending Verification") {
+        return res.status(409).json({ error: `This payment is already ${payment.status.toLowerCase()} and cannot be processed again.` });
+      }
+
+      if (action === "approve" && payment.plan === "monthly") {
+        const paymentMonth = getPhilippineMonthKey(payment.submittedAt || payment.paymentDate || new Date().toISOString());
+        const anotherApprovedThisMonth = payments.find(
+          p => p.id !== payment.id &&
+            p.stallName.trim().toLowerCase() === payment.stallName.trim().toLowerCase() &&
+            p.plan === "monthly" && p.status === "Approved" &&
+            getPaymentApprovalMonth(p) === paymentMonth
+        );
+        if (anotherApprovedThisMonth) {
+          return res.status(409).json({
+            error: "This stall already has an approved monthly payment for this month. This duplicate payment cannot extend the subscription again."
+          });
+        }
       }
 
       const verifier = admin.username;
@@ -1640,6 +1706,66 @@ export function registerSubscriptionRoutes(app: express.Express, hooks?: Merchan
     } catch (err: any) {
       console.error("Payment verification error:", err);
       res.status(500).json({ error: err.message || "Failed to verify payment." });
+    }
+  });
+
+  // One-time cleanup for the duplicate December 10, 2026 submissions identified by the administrator.
+  // Only pending/rejected records are removed; approved records are deliberately left untouched.
+  app.post("/api/admin/payments/cleanup-december-10-duplicates", async (req, res) => {
+    try {
+      const admin = requireSuperAdmin(req, res);
+      if (!admin) return;
+
+      const targetDate = "2026-12-10";
+      const isTargetStall = (name: string) => {
+        const normalized = String(name || "").toLowerCase().replace(/[^a-z]/g, "");
+        return normalized.includes("breadstall") || normalized.includes("masterdumpling");
+      };
+      const matchesDate = (payment: PaymentRecord) =>
+        getPhilippineDateKey(payment.paymentDate) === targetDate ||
+        getPhilippineDateKey(payment.submittedAt) === targetDate;
+      const matching = payments.filter(payment => isTargetStall(payment.stallName) && matchesDate(payment));
+      const approved = matching.filter(payment => payment.status === "Approved");
+      if (approved.length > 0) {
+        return res.status(409).json({
+          error: "At least one matching December 10 payment is already approved. No records were removed; approved payments need reconciliation first.",
+          approvedCount: approved.length
+        });
+      }
+
+      const removable = matching.filter(payment => payment.status === "Pending Verification" || payment.status === "Rejected");
+      const removableIds = new Set(removable.map(payment => payment.id));
+      for (const payment of removable) {
+        const mediaMatch = String(payment.proofImageUrl || "").match(/^\/api\/media\/([^/?]+)/);
+        if (mediaMatch) {
+          try { await deleteAppMedia(mediaMatch[1]); } catch (mediaError) {
+            console.warn("Unable to remove duplicate payment proof media:", mediaError);
+          }
+        }
+      }
+
+      for (let i = payments.length - 1; i >= 0; i--) {
+        if (removableIds.has(payments[i].id)) payments.splice(i, 1);
+      }
+      if (removable.length > 0) saveJsonFile(PAYMENTS_FILE, payments);
+      logAuditAction(
+        "remove_duplicate_payment_entries",
+        admin.username,
+        "Breadstall / Master Dumpling",
+        `Removed ${removable.length} duplicate payment entries dated December 10, 2026.`,
+        { paymentIds: removable.map(payment => payment.id), targetDate }
+      );
+
+      return res.json({
+        success: true,
+        removedCount: removable.length,
+        message: removable.length
+          ? `Removed ${removable.length} duplicate December 10 payment entries. Approved subscription records were not changed.`
+          : "No matching pending or rejected duplicate entries were found."
+      });
+    } catch (err: any) {
+      console.error("Duplicate payment cleanup error:", err);
+      return res.status(500).json({ error: err.message || "Failed to remove duplicate payment entries." });
     }
   });
 
