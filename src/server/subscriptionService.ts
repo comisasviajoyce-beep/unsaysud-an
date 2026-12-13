@@ -1596,12 +1596,15 @@ export function registerSubscriptionRoutes(app: express.Express, hooks?: Merchan
       }
 
       if (action === "approve") {
-        const paymentMonth = getPhilippineMonthKey(payment.submittedAt || payment.paymentDate || new Date().toISOString());
+        // Enforce the limit against the month the admin actually approves the
+        // payment, not the month the merchant submitted it. This prevents a
+        // late-verified December submission from bypassing January's limit.
+        const approvalMonth = getPhilippineMonthKey(new Date().toISOString());
         const anotherApprovedThisMonth = payments.find(
           p => p.id !== payment.id &&
             p.stallName.trim().toLowerCase() === payment.stallName.trim().toLowerCase() &&
             p.status === "Approved" &&
-            getPaymentApprovalMonth(p) === paymentMonth
+            getPaymentApprovalMonth(p) === approvalMonth
         );
         if (anotherApprovedThisMonth) {
           return res.status(409).json({
