@@ -1286,7 +1286,7 @@ export function registerSubscriptionRoutes(app: express.Express, hooks?: Merchan
         return res.status(401).json({ error: "Authentication required to view stall payment records." });
       }
 
-      const list = payments.filter(p => p.stallName === stallName);
+      const list = payments.filter(p => p.stallName === stallName && p.status !== "Rejected");
       res.json({ success: true, payments: list });
     } catch (err: any) {
       res.status(500).json({ error: err.message || "Failed to get payments" });
