@@ -1046,6 +1046,26 @@ export async function adminVerifyPaymentAPI(
   }
 }
 
+export async function adminCleanupDecember10DuplicatePaymentsAPI(): Promise<{
+  success: boolean;
+  removedCount?: number;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await apiFetch('/api/admin/payments/cleanup-december-10-duplicates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json();
+    if (!res.ok) return { success: false, error: data.error || 'Duplicate payment cleanup failed.' };
+    return data;
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Network error removing duplicate payments.' };
+  }
+}
+
 export async function adminManualAccessAPI(params: {
   stallName: string;
   action: 'grant' | 'renew' | 'suspend' | 'revoke';
