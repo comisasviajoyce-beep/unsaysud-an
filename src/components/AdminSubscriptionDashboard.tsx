@@ -55,6 +55,7 @@ import {
   fetchAdminVisitorAnalyticsAPI,
   adminUpdateMerchantStatusAPI,
   adminVerifyPaymentAPI,
+  adminCleanupDecember10DuplicatePaymentsAPI,
   adminManualAccessAPI,
   adminUpdateSettingsAPI,
   adminUploadQRCodeAPI,
@@ -262,6 +263,32 @@ export const AdminSubscriptionDashboard: React.FC<AdminSubscriptionDashboardProp
     }
   }, [localAdmin, adminUser]);
 
+  useEffect(() => {
+    if (!localAdmin && !adminUser) return;
+
+    // Keep the Admin payment queue current while the dashboard is open.
+    const refreshPaymentQueue = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const result = await fetchAdminSummaryAPI();
+        if (result.success) {
+          setSummary(result.summary || null);
+          setSubscriptions(result.subscriptions || []);
+          setRecentPayments(result.recentPayments || []);
+        }
+      } catch (error) {
+        console.warn('Unable to refresh pending payment queue:', error);
+      }
+    };
+
+    const intervalId = window.setInterval(refreshPaymentQueue, 10000);
+    window.addEventListener('focus', refreshPaymentQueue);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshPaymentQueue);
+    };
+  }, [localAdmin, adminUser]);
+
   // Step 1: Initial Single Super Admin Registration Handler
   const handleSuperAdminRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -390,6 +417,29 @@ export const AdminSubscriptionDashboard: React.FC<AdminSubscriptionDashboardProp
       }
     } catch (err: any) {
       showError(err.message || 'Error approving payment');
+    } finally {
+      setIsProcessingAction(false);
+    }
+  };
+
+  // Remove only the specifically identified duplicate December 10 payment entries.
+  const handleCleanupDecember10Duplicates = async () => {
+    const confirmed = window.confirm(
+      'Remove pending/rejected December 10, 2026 payment entries for Breadstall and Master Dumpling? Approved records will never be deleted.'
+    );
+    if (!confirmed || isProcessingAction) return;
+
+    setIsProcessingAction(true);
+    try {
+      const result = await adminCleanupDecember10DuplicatePaymentsAPI();
+      if (result.success) {
+        showToast(result.message || `Removed ${result.removedCount || 0} duplicate payment entries.`);
+        await loadAdminData();
+      } else {
+        showError(result.error || 'Unable to remove the duplicate payment entries.');
+      }
+    } catch (error: any) {
+      showError(error.message || 'Error removing duplicate payment entries.');
     } finally {
       setIsProcessingAction(false);
     }
@@ -1552,10 +1602,19 @@ export const AdminSubscriptionDashboard: React.FC<AdminSubscriptionDashboardProp
               <h3 className="text-base font-black text-stone-900 font-display">
                 All Transactions & Payment Records
               </h3>
-              <p className="text-xs text-stone-500">Filter by verification status.</p>
+              <p className="text-xs text-stone-500">Filter by verification status. Pending payments refresh automatically every 10 seconds.</p>
             </div>
 
-            <select
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCleanupDecember10Duplicates}
+                disabled={isProcessingAction}
+                className="text-[11px] font-bold px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+              >
+                Remove Dec 10 Duplicates
+              </button>
+              <select
               value={paymentFilter}
               onChange={(e) => setPaymentFilter(e.target.value as any)}
               className="text-xs p-1.5 bg-stone-50 border border-stone-200 rounded-xl font-bold text-stone-700"
@@ -1564,7 +1623,8 @@ export const AdminSubscriptionDashboard: React.FC<AdminSubscriptionDashboardProp
               <option value="Approved">Approved Only</option>
               <option value="Pending Verification">Pending Only</option>
               <option value="Rejected">Rejected Only</option>
-            </select>
+              </select>
+            </div>
           </div>
 
           {filteredPayments.length === 0 ? (
