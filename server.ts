@@ -15,6 +15,7 @@ import {
 import {
   registerSubscriptionRoutes,
   initializeSubscriptionDatabaseStore,
+  refreshSubscriptionDatabaseStore,
   isStallSubscriptionActive,
   ensureStallTrialInitialized,
   activateStallFreeTrial,
@@ -716,6 +717,27 @@ export async function createApp() {
   itemViewLogs = storedStallAnalytics.itemViewLogs || [];
   visitorAnalyticsStore = await loadAppDataDocument("visitor_analytics", visitorAnalyticsStore);
   seedInitialVersionsIfEmpty();
+
+  // Subscription data is stored in MySQL. Reload it for every request because
+  // Vercel function instances have independent memory and can otherwise serve stale states.
+  app.use("/api", async (req, res, next) => {
+    const needsFreshSubscriptionData =
+      req.path.startsWith("/subscription/") ||
+      req.path.startsWith("/admin/") ||
+      req.path.startsWith("/notifications");
+    if (!needsFreshSubscriptionData) return next();
+
+    try {
+      await refreshSubscriptionDatabaseStore();
+      next();
+    } catch (error) {
+      console.error("Subscription MySQL refresh failed:", error);
+      res.status(503).json({
+        success: false,
+        error: "Could not load the latest subscription records. Please try again."
+      });
+    }
+  });
 
   // Register Subscription, Payment, Due Notifications & Super Admin Management Routes
   registerSubscriptionRoutes(app, {
