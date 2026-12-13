@@ -7,6 +7,10 @@
     {
       "source": "/api/menu/:menuPath*",
       "destination": "/api/menu?__menuPath=:menuPath*"
+    },
+    {
+      "source": "/api/:apiPath*",
+      "destination": "/api/menu?__apiPath=/api/:apiPath*"
     }
   ]
 }
