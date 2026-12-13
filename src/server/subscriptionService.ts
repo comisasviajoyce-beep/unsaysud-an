@@ -234,7 +234,28 @@ export async function initializeSubscriptionDatabaseStore(): Promise<void> {
       repairedSwirlyBitsExpiry = true;
     }
   }
-  if (repairedSwirlyBitsExpiry) {
+  let repairedJavaRiceExpiry = false;
+  for (const sub of subscriptions) {
+    const isJavaRiceStall2 = /java\\s*rice\\s*stall\\s*2/i.test(sub.stallName || "");
+    const startDay = phDate(sub.startDate);
+    const expiryDay = phDate(sub.expirationDate);
+    if (
+      isJavaRiceStall2 &&
+      sub.plan === "monthly" &&
+      normalizeSubscriptionStatus(sub.status) === "ACTIVE" &&
+      startDay === "2026-12-13" &&
+      expiryDay === "2027-02-19"
+    ) {
+      const correctedExpiry = new Date(new Date(sub.startDate).getTime() + 30 * 24 * 60 * 60 * 1000);
+      sub.expirationDate = correctedExpiry.toISOString();
+      sub.nextDueDate = correctedExpiry.toISOString();
+      sub.billingCycle = "calendar_month";
+      sub.updatedAt = new Date().toISOString();
+      repairedJavaRiceExpiry = true;
+    }
+  }
+
+  if (repairedSwirlyBitsExpiry || repairedJavaRiceExpiry) {
     // Persist directly and await MySQL confirmation before the app serves
     // subscription data; do not rely on a deferred response write queue.
     await pool.execute(
@@ -242,6 +263,19 @@ export async function initializeSubscriptionDatabaseStore(): Promise<void> {
        VALUES (?, ?)
        ON DUPLICATE KEY UPDATE document_value = VALUES(document_value)`,
       ["subscription_subscriptions", JSON.stringify(subscriptions)]
+    );
+  }
+
+  // Remove rejected payment records from the stored payment history as requested.
+  // Approved and pending records are preserved.
+  const paymentsBeforeRejectedCleanup = payments.length;
+  payments = payments.filter(payment => payment.status !== "Rejected");
+  if (payments.length !== paymentsBeforeRejectedCleanup) {
+    await pool.execute(
+      `INSERT INTO app_data_documents (document_key, document_value)
+       VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE document_value = VALUES(document_value)`,
+      ["subscription_payments", JSON.stringify(payments)]
     );
   }
 
