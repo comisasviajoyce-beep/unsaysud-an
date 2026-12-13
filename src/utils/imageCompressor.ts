@@ -1,6 +1,6 @@
 /**
  * Utility for validating and compressing stall owner food photos.
- * Resizes images to max 800x600 while maintaining aspect ratio,
+ * Resizes images to a maximum 1600px on the longest side while maintaining aspect ratio,
  * compressing as JPEG/WebP to keep the application fast and responsive.
  */
 
@@ -13,8 +13,8 @@ export interface CompressionResult {
 }
 
 const SUPPORTED_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-const MAX_DIMENSION = 800; // max width or height
-const COMPRESSION_QUALITY = 0.82; // high visual quality with small footprint
+const MAX_DIMENSION = 1600; // preserve detail on modern/high-density displays
+const COMPRESSION_QUALITY = 0.92; // prioritize clear food photos while keeping uploads practical
 
 export function validateImageFile(file: File): { valid: boolean; error?: string } {
   if (!file) {
