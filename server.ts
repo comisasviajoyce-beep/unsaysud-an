@@ -439,6 +439,18 @@ async function refreshMenuAndImageRegistryFromDatabase(): Promise<void> {
   menuItems = await loadAppDataDocument("menu_items", menuItems);
   imageRegistry = await loadAppDataDocument("image_registry", imageRegistry);
 }
+
+// Stable content-based version shared across Vercel instances. A timestamp kept
+// only in process memory cannot detect changes made by another serverless instance.
+function updateMenuVersionFromCurrentData(): void {
+  const serialized = JSON.stringify({ menuItems, imageRegistry });
+  let hash = 2166136261;
+  for (let i = 0; i < serialized.length; i++) {
+    hash ^= serialized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  menuVersion = hash >>> 0;
+}
 let stallNotices: Record<string, string> = loadNoticesData();
 let stallOwners: StallOwnerRecord[] = loadOwnersData();
 
@@ -1777,7 +1789,17 @@ export async function createApp() {
   }
 
   // Get menu and current stall notices with cache version
-  app.get("/api/menu", (req, res) => {
+  app.get("/api/menu", async (req, res) => {
+    try {
+      // Always read the authoritative MySQL documents so refreshes and requests
+      // routed to another Vercel instance see the latest menu and uploaded photos.
+      await refreshMenuAndImageRegistryFromDatabase();
+      updateMenuVersionFromCurrentData();
+    } catch (error) {
+      console.error("Failed to refresh menu data from MySQL:", error);
+      return res.status(503).json({ error: "Menu data is temporarily unavailable. Please try again." });
+    }
+
     // Non-negotiable self-healing protection: ensure all registered owner images are attached
     if (reconnectProtectedOwnerImages(menuItems, imageRegistry)) {
       saveMenuToDisk();
@@ -1849,9 +1871,16 @@ export async function createApp() {
     });
   });
 
-  // Get current menu version for lightweight polling and real-time synchronization
-  app.get("/api/menu/version", (_req, res) => {
-    res.json({ version: menuVersion });
+  // Get a cross-instance menu version from the latest MySQL-backed data.
+  app.get("/api/menu/version", async (_req, res) => {
+    try {
+      await refreshMenuAndImageRegistryFromDatabase();
+      updateMenuVersionFromCurrentData();
+      res.json({ version: menuVersion });
+    } catch (error) {
+      console.error("Failed to refresh menu version from MySQL:", error);
+      res.status(503).json({ error: "Menu version is temporarily unavailable." });
+    }
   });
 
   // Increment item view / interest click counter
@@ -1869,6 +1898,7 @@ export async function createApp() {
 
   // Toggle item availability (in-stock / sold-out)
   app.post("/api/menu/:id/toggle-stock", async (req, res) => {
+    await refreshMenuAndImageRegistryFromDatabase();
     const id = parseInt(req.params.id, 10);
     const { stall } = req.body || {};
     const item = menuItems.find(m => m.id === id);
@@ -1905,6 +1935,7 @@ export async function createApp() {
 
   // Adjust or set price
   app.post("/api/menu/:id/price", async (req, res) => {
+    await refreshMenuAndImageRegistryFromDatabase();
     const id = parseInt(req.params.id, 10);
     const { price, delta, stall } = req.body || {};
     const item = menuItems.find(m => m.id === id);
@@ -2127,6 +2158,7 @@ export async function createApp() {
   // Update existing menu item details (name, price, category, etc.)
   app.post("/api/menu/:id/update", async (req, res) => {
     try {
+      await refreshMenuAndImageRegistryFromDatabase();
       const id = parseInt(req.params.id, 10);
       const { stall, updates } = req.body || {};
       const item = menuItems.find(m => m.id === id);
@@ -2226,6 +2258,8 @@ export async function createApp() {
   // Safe Menu Item Deletion (Preserves owner image in vault unless explicitly requested)
   app.post("/api/menu/:id/delete", async (req, res) => {
     try {
+      // Resolve the item from the latest shared state before finding/removing it.
+      await refreshMenuAndImageRegistryFromDatabase();
       const id = parseInt(req.params.id, 10);
       const { stall, deleteImagePermanently } = req.body || {};
       const itemIndex = menuItems.findIndex(m => m.id === id);
@@ -2308,8 +2342,9 @@ export async function createApp() {
   });
 
   // Get Stall Photo Vault & Archived Dishes (Authenticated Merchant for stallName)
-  app.get("/api/menu/photo-vault/:stallName", (req, res) => {
+  app.get("/api/menu/photo-vault/:stallName", async (req, res) => {
     try {
+      await refreshMenuAndImageRegistryFromDatabase();
       const stallName = decodeURIComponent(req.params.stallName);
       const session = requireMerchant(req, res, stallName);
       if (!session) return;
@@ -2329,6 +2364,7 @@ export async function createApp() {
   // Restore Archived Dish
   app.post("/api/menu/restore-dish", async (req, res) => {
     try {
+      await refreshMenuAndImageRegistryFromDatabase();
       const { archiveId, stall } = req.body || {};
       const idx = imageRegistry.archivedDishes.findIndex(a => a.archiveId === archiveId);
       if (idx === -1) {
@@ -2384,6 +2420,7 @@ export async function createApp() {
   // Bulk Synchronize & Restore Owner Photos from authenticated owner's stall vault
   app.post("/api/menu/sync-photos", async (req, res) => {
     try {
+      await refreshMenuAndImageRegistryFromDatabase();
       const session = requireMerchant(req, res);
       if (!session) return;
 
