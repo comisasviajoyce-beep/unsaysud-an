@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import express from "express";
-import { deleteAppMedia, getDatabasePool, loadAppDataDocument, queueAppDataDocumentWrite, saveAppMedia } from "./config/database";
+import { deleteAppMedia, flushAppDataDocumentWrites, getDatabasePool, loadAppDataDocument, queueAppDataDocumentWrite, saveAppMedia } from "./config/database";
 import {
   UserSubscription,
   PaymentRecord,
@@ -270,6 +270,52 @@ let subscriptions: UserSubscription[] = loadJsonFile<UserSubscription[]>(SUBSCRI
   status: normalizeSubscriptionStatus(s.status)
 }));
 let trials: StallTrialRecord[] = loadJsonFile<StallTrialRecord[]>(TRIALS_FILE, []);
+
+/**
+ * Reload subscription-domain snapshots before each API request that uses them.
+ * Vercel serverless instances do not share module memory, so these arrays are
+ * caches only and must not be trusted across requests.
+ */
+let subscriptionRefreshInFlight: Promise<void> | null = null;
+
+export async function refreshSubscriptionDatabaseStore(): Promise<void> {
+  if (!subscriptionStoreInitialized) {
+    await initializeSubscriptionDatabaseStore();
+    return;
+  }
+  if (subscriptionRefreshInFlight) {
+    await subscriptionRefreshInFlight;
+    return;
+  }
+
+  subscriptionRefreshInFlight = (async () => {
+    // Complete this instance's outstanding writes before replacing its cache.
+    await flushAppDataDocumentWrites();
+    const [freshPayments, freshNotifications, freshAuditLogs, freshSubscriptions, freshTrials] =
+      await Promise.all([
+        loadAppDataDocument<PaymentRecord[]>("subscription_payments", payments),
+        loadAppDataDocument<AppNotification[]>("subscription_notifications", notifications),
+        loadAppDataDocument<AuditLogEntry[]>("subscription_audit_logs", auditLogs),
+        loadAppDataDocument<UserSubscription[]>("subscription_subscriptions", subscriptions),
+        loadAppDataDocument<StallTrialRecord[]>("subscription_stall_trials", trials)
+      ]);
+
+    payments = freshPayments;
+    notifications = freshNotifications;
+    auditLogs = freshAuditLogs;
+    subscriptions = freshSubscriptions.map(s => ({
+      ...s,
+      status: normalizeSubscriptionStatus(s.status)
+    }));
+    trials = freshTrials;
+  })();
+
+  try {
+    await subscriptionRefreshInFlight;
+  } finally {
+    subscriptionRefreshInFlight = null;
+  }
+}
 
 export function ensureStallTrialInitialized(stallName: string, ownerId: string): StallTrialRecord {
   const existing = trials.find(t => t.stallName === stallName);
