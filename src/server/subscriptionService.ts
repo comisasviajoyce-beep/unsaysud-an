@@ -1731,13 +1731,16 @@ export function registerSubscriptionRoutes(app: express.Express, hooks?: Merchan
     }
   });
 
-  // One-time cleanup for the duplicate December 10, 2026 submissions identified by the administrator.
-  // Only pending/rejected records are removed; approved records are deliberately left untouched.
+  // Admin-authorized removal of the refunded December 10 payments for these two stalls.
+  // This intentionally removes the exact dated entries regardless of status because the owners
+  // confirmed that the second payments were refunded. December 5 records are never matched.
   app.post("/api/admin/payments/cleanup-december-10-duplicates", async (req, res) => {
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
     try {
       const admin = requireSuperAdmin(req, res);
       if (!admin) return;
 
+      await refreshSubscriptionDatabaseStore();
       const targetDate = "2026-12-10";
       const isTargetStall = (name: string) => {
         const normalized = String(name || "").toLowerCase().replace(/[^a-z]/g, "");
@@ -1746,48 +1749,52 @@ export function registerSubscriptionRoutes(app: express.Express, hooks?: Merchan
       const matchesDate = (payment: PaymentRecord) =>
         getPhilippineDateKey(payment.paymentDate) === targetDate ||
         getPhilippineDateKey(payment.submittedAt) === targetDate;
-      const matching = payments.filter(payment => isTargetStall(payment.stallName) && matchesDate(payment));
-      const approved = matching.filter(payment => payment.status === "Approved");
-      if (approved.length > 0) {
-        return res.status(409).json({
-          error: "At least one matching December 10 payment is already approved. No records were removed; approved payments need reconciliation first.",
-          approvedCount: approved.length
+      const removable = payments.filter(payment => isTargetStall(payment.stallName) && matchesDate(payment));
+      if (removable.length === 0) {
+        return res.status(404).json({
+          success: false,
+          error: "No December 10 payment entries were found for Bread Stall or Master Dumpling. No records were changed."
         });
       }
 
-      const removable = matching.filter(payment => payment.status === "Pending Verification" || payment.status === "Rejected");
       const removableIds = new Set(removable.map(payment => payment.id));
+      const remainingPayments = payments.filter(payment => !removableIds.has(payment.id));
+      const pool = getDatabasePool();
+      await pool.execute(
+        `INSERT INTO app_data_documents (document_key, document_value)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE document_value = VALUES(document_value)`,
+        ["subscription_payments", JSON.stringify(remainingPayments)]
+      );
+      payments = remainingPayments;
+
+      logAuditAction(
+        "remove_refunded_december_10_payments",
+        admin.username,
+        "Bread Stall / Master Dumpling",
+        `Removed ${removable.length} refunded payment entries dated December 10, 2026.`,
+        { paymentIds: removable.map(payment => payment.id), targetDate, statuses: removable.map(payment => payment.status) }
+      );
+      await flushAppDataDocumentWrites();
+
       for (const payment of removable) {
         const mediaMatch = String(payment.proofImageUrl || "").match(/^\/api\/media\/([^/?]+)/);
         if (mediaMatch) {
           try { await deleteAppMedia(mediaMatch[1]); } catch (mediaError) {
-            console.warn("Unable to remove duplicate payment proof media:", mediaError);
+            console.warn("Unable to remove refunded payment proof media:", mediaError);
           }
         }
       }
 
-      for (let i = payments.length - 1; i >= 0; i--) {
-        if (removableIds.has(payments[i].id)) payments.splice(i, 1);
-      }
-      if (removable.length > 0) saveJsonFile(PAYMENTS_FILE, payments);
-      logAuditAction(
-        "remove_duplicate_payment_entries",
-        admin.username,
-        "Breadstall / Master Dumpling",
-        `Removed ${removable.length} duplicate payment entries dated December 10, 2026.`,
-        { paymentIds: removable.map(payment => payment.id), targetDate }
-      );
-
-      return res.json({
+      return res.status(200).json({
         success: true,
         removedCount: removable.length,
-        message: removable.length
-          ? `Removed ${removable.length} duplicate December 10 payment entries. Approved subscription records were not changed.`
-          : "No matching pending or rejected duplicate entries were found."
+        removedPaymentIds: removable.map(payment => payment.id),
+        message: `Removed ${removable.length} refunded December 10 payment entries. December 5 payments were preserved.`
       });
     } catch (err: any) {
-      console.error("Duplicate payment cleanup error:", err);
-      return res.status(500).json({ error: err.message || "Failed to remove duplicate payment entries." });
+      console.error("Refunded payment cleanup error:", err);
+      return res.status(500).json({ success: false, error: err.message || "Failed to remove refunded December 10 payment entries." });
     }
   });
 
