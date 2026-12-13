@@ -431,6 +431,14 @@ async function persistStallOwner(owner: StallOwnerRecord): Promise<void> {
 }
 
 let menuItems: DishItem[] = loadMenuData();
+
+// Vercel may route consecutive merchant requests to different warm serverless instances.
+// Refresh the shared menu/photo metadata from MySQL before each menu mutation so a
+// stale in-memory snapshot cannot overwrite photos uploaded by another owner/instance.
+async function refreshMenuAndImageRegistryFromDatabase(): Promise<void> {
+  menuItems = await loadAppDataDocument("menu_items", menuItems);
+  imageRegistry = await loadAppDataDocument("image_registry", imageRegistry);
+}
 let stallNotices: Record<string, string> = loadNoticesData();
 let stallOwners: StallOwnerRecord[] = loadOwnersData();
 
@@ -1944,6 +1952,7 @@ export async function createApp() {
   // Upload, replace, or remove a food photo for a specific stall and menu item
   app.post("/api/menu/:id/photo", async (req, res) => {
     try {
+      await refreshMenuAndImageRegistryFromDatabase();
       const id = parseInt(req.params.id, 10);
       const { stall, dataUrl, remove } = req.body || {};
 
@@ -2435,6 +2444,7 @@ export async function createApp() {
   // Add new menu item to database and persist
   app.post("/api/menu/add", async (req, res) => {
     try {
+      await refreshMenuAndImageRegistryFromDatabase();
       const { stall, item } = req.body || {};
       if (!item || !stall) {
         return res.status(400).json({ error: "Missing required menu item details." });
@@ -2534,6 +2544,7 @@ export async function createApp() {
   // Permanent Batch Save: Commits all additions, edits, deletions, and photos for authenticated merchant's stall
   app.post("/api/menu/save-batch", async (req, res) => {
     try {
+      await refreshMenuAndImageRegistryFromDatabase();
       const { stall, items, deletedItemIds, summary } = req.body || {};
       if (!stall || typeof stall !== "string") {
         return res.status(400).json({ error: "Stall name is required." });
